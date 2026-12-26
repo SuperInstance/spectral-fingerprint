@@ -145,7 +145,11 @@ fn compute_eigenvalues(matrix: &[f64], n: usize) -> Vec<f64> {
     }
 
     // Sort by absolute value descending.
-    eigenvalues.sort_by(|a, b| b.abs().partial_cmp(&a.abs()).unwrap_or(std::cmp::Ordering::Equal));
+    eigenvalues.sort_by(|a, b| {
+        b.abs()
+            .partial_cmp(&a.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     eigenvalues
 }
 

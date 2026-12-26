@@ -79,6 +79,6 @@ pub mod similarity;
 pub use ast_matrix::{CodeGraph, CodeNode};
 pub use batch::{BatchProcessor, BatchResult, DuplicatePair, FunctionEntry};
 pub use diff::{DiffEntry, StructuralDiff};
-pub use fingerprint::{FINGERPRINT_LEN, SpectralFingerprint};
+pub use fingerprint::{SpectralFingerprint, FINGERPRINT_LEN};
 pub use hash::{SpectralHash, HASH_BITS, NUM_TABLES};
 pub use similarity::{Cluster, SimilarityIndex, SimilarityMatch};

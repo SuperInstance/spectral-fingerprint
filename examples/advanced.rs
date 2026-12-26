@@ -19,14 +19,46 @@ fn main() {
 
     // Simulate a codebase with deliberate duplicates
     let functions = vec![
-        ("parse_json", "src/parser.rs", "(fn parse_json (if (return obj) (return err)))"),
-        ("parse_xml", "src/parser.rs", "(fn parse_xml (if (return obj) (return err)))"),
-        ("parse_csv", "src/parser.rs", "(fn parse_csv (for (assign line) (return rows)))"),
-        ("validate_input", "src/validate.rs", "(fn validate_input (if (return ok) (return err)))"),
-        ("check_auth", "src/auth.rs", "(fn check_auth (if (if (return ok) (return err)) (return denied)))"),
-        ("sanitize_data", "src/sanitize.rs", "(fn sanitize_data (for (assign clean) (return result)))"),
-        ("format_output", "src/format.rs", "(fn format_output (for (assign line) (return rows)))"),
-        ("handle_error", "src/error.rs", "(fn handle_error (if (return ok) (return err)))"),
+        (
+            "parse_json",
+            "src/parser.rs",
+            "(fn parse_json (if (return obj) (return err)))",
+        ),
+        (
+            "parse_xml",
+            "src/parser.rs",
+            "(fn parse_xml (if (return obj) (return err)))",
+        ),
+        (
+            "parse_csv",
+            "src/parser.rs",
+            "(fn parse_csv (for (assign line) (return rows)))",
+        ),
+        (
+            "validate_input",
+            "src/validate.rs",
+            "(fn validate_input (if (return ok) (return err)))",
+        ),
+        (
+            "check_auth",
+            "src/auth.rs",
+            "(fn check_auth (if (if (return ok) (return err)) (return denied)))",
+        ),
+        (
+            "sanitize_data",
+            "src/sanitize.rs",
+            "(fn sanitize_data (for (assign clean) (return result)))",
+        ),
+        (
+            "format_output",
+            "src/format.rs",
+            "(fn format_output (for (assign line) (return rows)))",
+        ),
+        (
+            "handle_error",
+            "src/error.rs",
+            "(fn handle_error (if (return ok) (return err)))",
+        ),
     ];
 
     for (name, file, sexp) in &functions {
@@ -34,14 +66,24 @@ fn main() {
     }
 
     let result = bp.process().unwrap();
-    println!("  Processed {} functions from {} files", result.total_functions, 5);
-    println!("  Unique: {} | Clusters: {}", result.unique_count, result.cluster_count);
+    println!(
+        "  Processed {} functions from {} files",
+        result.total_functions, 5
+    );
+    println!(
+        "  Unique: {} | Clusters: {}",
+        result.unique_count, result.cluster_count
+    );
     println!("\n  Duplicate pairs:");
     for d in &result.duplicates {
-        println!("    {:.2}%  {} ({}) ↔ {} ({})",
-                 d.similarity * 100.0,
-                 d.function_a, d.file_a,
-                 d.function_b, d.file_b);
+        println!(
+            "    {:.2}%  {} ({}) ↔ {} ({})",
+            d.similarity * 100.0,
+            d.function_a,
+            d.file_a,
+            d.function_b,
+            d.file_b
+        );
     }
     println!();
 
@@ -87,9 +129,12 @@ fn main() {
         println!("    (none)");
     } else {
         for d in &new_dupes {
-            println!("    {:.2}%  {} ↔ {}",
-                     d.similarity * 100.0,
-                     d.function_a, d.function_b);
+            println!(
+                "    {:.2}%  {} ↔ {}",
+                d.similarity * 100.0,
+                d.function_a,
+                d.function_b
+            );
         }
     }
     println!("  Total functions now: {}", bp.functions.len());
@@ -119,8 +164,12 @@ fn main() {
     for (name, old, new) in &scenarios {
         let diff = StructuralDiff::diff(old, new);
         println!("  {}:", name);
-        println!("    Added: {} | Removed: {} | Unchanged: {}",
-                 diff.added_count(), diff.removed_count(), diff.unchanged_count());
+        println!(
+            "    Added: {} | Removed: {} | Unchanged: {}",
+            diff.added_count(),
+            diff.removed_count(),
+            diff.unchanged_count()
+        );
         println!("    Spectral similarity: {:.4}", diff.spectral_similarity);
         println!("    Edit distance: {:.2}", diff.edit_distance());
         println!();
@@ -151,7 +200,12 @@ fn main() {
     }
     println!("\n  Approximate matches (LSH):");
     for m in &approx {
-        println!("    {:.4}  {} (hits: {})", m.score, m.label.as_deref().unwrap_or("?"), 0);
+        println!(
+            "    {:.4}  {} (hits: {})",
+            m.score,
+            m.label.as_deref().unwrap_or("?"),
+            0
+        );
     }
     println!();
 
@@ -167,17 +221,29 @@ fn main() {
     for sexp in &sexps {
         let graph = CodeGraph::from_sexp(sexp).unwrap();
         let fp = SpectralFingerprint::from_graph(&graph).unwrap();
-        println!("  {:40} → {} nodes, top eigenvalue: {:.4}",
-                 sexp, graph.node_count, fp.eigenvalues[0]);
+        println!(
+            "  {:40} → {} nodes, top eigenvalue: {:.4}",
+            sexp, graph.node_count, fp.eigenvalues[0]
+        );
     }
 
     println!("\n✅ Advanced examples complete.");
 }
 
 fn make_graph(types: &[&str]) -> CodeGraph {
-    let nodes: Vec<CodeNode> = types.iter().enumerate().map(|(i, &t)| {
-        CodeNode::new(t, if i == 0 { Some("func".into()) } else { None }, if i == 0 { 0 } else { 1 })
-    }).collect();
-    let parents: Vec<Option<usize>> = (0..types.len()).map(|i| if i == 0 { None } else { Some(0) }).collect();
+    let nodes: Vec<CodeNode> = types
+        .iter()
+        .enumerate()
+        .map(|(i, &t)| {
+            CodeNode::new(
+                t,
+                if i == 0 { Some("func".into()) } else { None },
+                if i == 0 { 0 } else { 1 },
+            )
+        })
+        .collect();
+    let parents: Vec<Option<usize>> = (0..types.len())
+        .map(|i| if i == 0 { None } else { Some(0) })
+        .collect();
     CodeGraph::from_tree(nodes, &parents).unwrap()
 }

@@ -174,7 +174,11 @@ impl SimilarityIndex {
             }
             let candidate = &fp.eigenvalues;
             let is_dup = centroids.iter().any(|c| {
-                let dist: f64 = c.iter().zip(candidate.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f64>();
+                let dist: f64 = c
+                    .iter()
+                    .zip(candidate.iter())
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f64>();
                 dist < 1e-12
             });
             if !is_dup {
@@ -233,7 +237,10 @@ impl SimilarityIndex {
         }
 
         // Remove empty clusters.
-        Ok(clusters.into_iter().filter(|c| !c.members.is_empty()).collect())
+        Ok(clusters
+            .into_iter()
+            .filter(|c| !c.members.is_empty())
+            .collect())
     }
 }
 

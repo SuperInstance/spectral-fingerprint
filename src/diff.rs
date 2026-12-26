@@ -24,10 +24,7 @@ pub enum DiffEntry {
         label: Option<String>,
     },
     /// Node present in both (matched by position).
-    Unchanged {
-        index: usize,
-        node_type: String,
-    },
+    Unchanged { index: usize, node_type: String },
 }
 
 /// A structural diff result.
@@ -119,7 +116,10 @@ impl StructuralDiff {
             "  Spectral similarity: {:.6}",
             self.spectral_similarity
         ));
-        lines.push(format!("  Edit distance (approx): {:.2}", self.edit_distance()));
+        lines.push(format!(
+            "  Edit distance (approx): {:.2}",
+            self.edit_distance()
+        ));
         lines.push(String::new());
 
         for entry in &self.entries {

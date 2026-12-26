@@ -4,7 +4,7 @@
 //! Fingerprints with similar eigenvalues tend to share hash buckets, enabling
 //! sub-linear candidate retrieval before exact comparison.
 
-use crate::fingerprint::{FINGERPRINT_LEN, SpectralFingerprint};
+use crate::fingerprint::{SpectralFingerprint, FINGERPRINT_LEN};
 use serde::{Deserialize, Serialize};
 
 /// Number of hash bits.
@@ -50,13 +50,7 @@ impl SpectralHash {
     fn generate_projections() -> Vec<Vec<f64>> {
         let mut rng = LcgRng::new(42);
         (0..HASH_BITS)
-            .map(|_| {
-                (0..FINGERPRINT_LEN)
-                    .map(|_| {
-                    rng.next_f64() - 0.5
-                    })
-                    .collect()
-            })
+            .map(|_| (0..FINGERPRINT_LEN).map(|_| rng.next_f64() - 0.5).collect())
             .collect()
     }
 
@@ -146,7 +140,10 @@ impl LcgRng {
 
     fn next_u64(&mut self) -> u64 {
         // Constants from Numerical Recipes.
-        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.state = self
+            .state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         self.state
     }
 
@@ -217,9 +214,8 @@ mod tests {
 
     #[test]
     fn test_build_index() {
-        let fps: Vec<SpectralFingerprint> = (0..10)
-            .map(|i| make_fp(vec![i as f64, i as f64]))
-            .collect();
+        let fps: Vec<SpectralFingerprint> =
+            (0..10).map(|i| make_fp(vec![i as f64, i as f64])).collect();
         let lsh = SpectralHash::build_index(&fps);
         assert_eq!(lsh.tables.len(), NUM_TABLES);
         // Each table should have 10 entries.

@@ -93,7 +93,12 @@ impl BatchProcessor {
     }
 
     /// Register a function for processing.
-    pub fn register(&mut self, name: impl Into<String>, file: impl Into<String>, sexp: impl Into<String>) {
+    pub fn register(
+        &mut self,
+        name: impl Into<String>,
+        file: impl Into<String>,
+        sexp: impl Into<String>,
+    ) {
         self.functions.push(FunctionEntry {
             name: name.into(),
             file: file.into(),
@@ -114,12 +119,11 @@ impl BatchProcessor {
                 name: func.name.clone(),
                 error: e.to_string(),
             })?;
-            let mut fp = SpectralFingerprint::from_graph(&graph).map_err(|_| {
-                BatchError::ParseFailed {
+            let mut fp =
+                SpectralFingerprint::from_graph(&graph).map_err(|_| BatchError::ParseFailed {
                     name: func.name.clone(),
                     error: "empty graph".into(),
-                }
-            })?;
+                })?;
             fp.label = Some(format!("{}:{}", func.file, func.name));
             self.fingerprints.push(fp);
         }
@@ -151,7 +155,8 @@ impl BatchProcessor {
             .iter()
             .filter(|d| d.similarity >= self.duplicate_threshold)
             .collect();
-        let unique_count = self.fingerprints.len() - (exact_dupes.len().min(self.fingerprints.len() / 2));
+        let unique_count =
+            self.fingerprints.len() - (exact_dupes.len().min(self.fingerprints.len() / 2));
 
         // Simple cluster count: count connected components of near-duplicates.
         let cluster_count = count_clusters(&duplicates, self.functions.len());
@@ -165,7 +170,10 @@ impl BatchProcessor {
     }
 
     /// Incrementally add functions and re-detect duplicates only for new entries.
-    pub fn update(&mut self, new_functions: Vec<FunctionEntry>) -> Result<Vec<DuplicatePair>, BatchError> {
+    pub fn update(
+        &mut self,
+        new_functions: Vec<FunctionEntry>,
+    ) -> Result<Vec<DuplicatePair>, BatchError> {
         let start_idx = self.functions.len();
         self.functions.extend(new_functions);
 
