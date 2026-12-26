@@ -6,6 +6,10 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The most nodes a graph may have. The adjacency matrix is dense, so memory
+/// grows with the square of this and fingerprinting time with the cube.
+pub const MAX_NODES: usize = 2048;
+
 /// A single node in a code graph, representing an AST node.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CodeNode {
@@ -33,6 +37,7 @@ impl CodeNode {
 /// The adjacency matrix is stored as a flat `Vec<f64>` in row-major order.
 /// For an undirected graph, `matrix[i * n + j] == matrix[j * n + i]`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(try_from = "Saved")]
 pub struct CodeGraph {
     /// Number of nodes.
     pub node_count: usize,
@@ -40,6 +45,30 @@ pub struct CodeGraph {
     pub adjacency: Vec<f64>,
     /// Metadata for each node.
     pub nodes: Vec<CodeNode>,
+}
+
+/// The serialized form, checked before it becomes a graph.
+#[derive(Deserialize)]
+struct Saved {
+    node_count: usize,
+    adjacency: Vec<f64>,
+    nodes: Vec<CodeNode>,
+}
+
+impl TryFrom<Saved> for CodeGraph {
+    type Error = GraphError;
+
+    fn try_from(saved: Saved) -> Result<Self, GraphError> {
+        let graph = Self {
+            node_count: saved.node_count,
+            adjacency: saved.adjacency,
+            nodes: saved.nodes,
+        };
+        if !graph.is_valid() {
+            return Err(GraphError::Inconsistent);
+        }
+        Ok(graph)
+    }
 }
 
 /// Errors for graph operations.
@@ -51,6 +80,12 @@ pub enum GraphError {
     EmptyGraph,
     #[error("invalid edge: {message}")]
     InvalidEdge { message: String },
+    #[error("graph would have more than {MAX_NODES} nodes")]
+    TooLarge,
+    #[error("graph data is inconsistent, not symmetric or has unusable weights")]
+    Inconsistent,
+    #[error("cannot parse s-expression: {message}")]
+    Parse { message: String },
 }
 
 impl CodeGraph {
@@ -64,31 +99,53 @@ impl CodeGraph {
     }
 
     /// Create a graph with `n` placeholder nodes and a zero adjacency matrix.
-    pub fn with_capacity(n: usize) -> Self {
-        Self {
+    pub fn with_capacity(n: usize) -> Result<Self, GraphError> {
+        if n > MAX_NODES {
+            return Err(GraphError::TooLarge);
+        }
+        Ok(Self {
             node_count: n,
             adjacency: vec![0.0; n * n],
             nodes: (0..n)
                 .map(|_| CodeNode::new("placeholder", None, 0))
                 .collect(),
-        }
+        })
+    }
+
+    /// Whether the three fields agree with each other and describe a symmetric
+    /// matrix of usable weights within [`MAX_NODES`].
+    pub fn is_valid(&self) -> bool {
+        let n = self.node_count;
+        n <= MAX_NODES
+            && self.nodes.len() == n
+            && self.adjacency.len() == n * n
+            && (0..n).all(|i| {
+                (0..=i).all(|j| {
+                    let w = self.adjacency[i * n + j];
+                    w.abs() <= 1e100 && w == self.adjacency[j * n + i]
+                })
+            })
     }
 
     /// Add a node and return its index.
-    pub fn add_node(&mut self, node: CodeNode) -> usize {
-        let idx = self.node_count;
-        self.node_count += 1;
-        self.nodes.push(node);
-        // Extend the adjacency matrix by one row and one column.
-        let old = self.node_count - 1;
-        let mut new_mat = vec![0.0; self.node_count * self.node_count];
-        for r in 0..old {
-            for c in 0..old {
-                new_mat[r * self.node_count + c] = self.adjacency[r * old + c];
-            }
+    pub fn add_node(&mut self, node: CodeNode) -> Result<usize, GraphError> {
+        let old = self.node_count;
+        if old >= MAX_NODES {
+            return Err(GraphError::TooLarge);
         }
-        self.adjacency = new_mat;
-        idx
+        if self.adjacency.len() != old * old || self.nodes.len() != old {
+            return Err(GraphError::Inconsistent);
+        }
+        // Extend the adjacency matrix by one row and one column.
+        let n = old + 1;
+        let mut grown = vec![0.0; n * n];
+        for r in 0..old {
+            grown[r * n..r * n + old].copy_from_slice(&self.adjacency[r * old..(r + 1) * old]);
+        }
+        self.node_count = n;
+        self.nodes.push(node);
+        self.adjacency = grown;
+        Ok(old)
     }
 
     /// Add an undirected edge between `a` and `b`.
@@ -98,6 +155,9 @@ impl CodeGraph {
                 index: a.max(b),
                 node_count: self.node_count,
             });
+        }
+        if !self.has_full_matrix() {
+            return Err(GraphError::Inconsistent);
         }
         self.adjacency[a * self.node_count + b] = 1.0;
         self.adjacency[b * self.node_count + a] = 1.0;
@@ -109,24 +169,41 @@ impl CodeGraph {
         if row >= self.node_count || col >= self.node_count {
             None
         } else {
-            Some(self.adjacency[row * self.node_count + col])
+            let at = row.checked_mul(self.node_count)?.checked_add(col)?;
+            self.adjacency.get(at).copied()
         }
     }
 
-    /// Degree of node `i` (sum of row i in the adjacency matrix).
+    fn has_full_matrix(&self) -> bool {
+        self.node_count.checked_mul(self.node_count) == Some(self.adjacency.len())
+    }
+
+    /// Degree of node `i` (sum of row i in the adjacency matrix); 0 for a node
+    /// that does not exist.
     pub fn degree(&self, i: usize) -> f64 {
+        if i >= self.node_count || !self.has_full_matrix() {
+            return 0.0;
+        }
         (0..self.node_count)
             .map(|j| self.adjacency[i * self.node_count + j])
             .sum()
     }
 
-    /// Compute the degree matrix as a flat vector (diagonal only).
+    /// Compute the degree matrix as a flat vector (diagonal only). Empty if the
+    /// fields of the graph disagree.
     pub fn degree_matrix(&self) -> Vec<f64> {
+        if !self.has_full_matrix() {
+            return Vec::new();
+        }
         (0..self.node_count).map(|i| self.degree(i)).collect()
     }
 
-    /// Compute the Laplacian matrix: L = D - A.
+    /// Compute the Laplacian matrix: L = D - A. Empty if the fields of the
+    /// graph disagree.
     pub fn laplacian(&self) -> Vec<f64> {
+        if !self.has_full_matrix() {
+            return Vec::new();
+        }
         let n = self.node_count;
         let degrees = self.degree_matrix();
         let mut lap = vec![0.0; n * n];
@@ -155,6 +232,9 @@ impl CodeGraph {
             });
         }
         let n = nodes.len();
+        if n > MAX_NODES {
+            return Err(GraphError::TooLarge);
+        }
         let mut graph = Self {
             node_count: n,
             adjacency: vec![0.0; n * n],
@@ -176,52 +256,92 @@ impl CodeGraph {
 
     /// Build a `CodeGraph` from a simplified S-expression AST string.
     ///
-    /// Parses nested parentheses like `(fn foo (if (return 1) (return 2))`.
-    /// Each `(` opens a new node; the first token is the node type.
+    /// The input is one expression, such as
+    /// `(fn foo (if (return 1) (return 2)))`. The first atom after each `(` is a
+    /// node; the other atoms and lists inside it are its children. A quoted
+    /// string is one atom and may contain spaces and parentheses. Unbalanced
+    /// parentheses, an empty list or trailing input are errors.
     pub fn from_sexp(sexp: &str) -> Result<Self, GraphError> {
-        let mut nodes: Vec<CodeNode> = Vec::new();
-        let mut parents: Vec<Option<usize>> = Vec::new();
-        let mut stack: Vec<usize> = Vec::new();
-        let mut depth = 0usize;
-        let tokens = sexp.split_whitespace().peekable();
-
-        for tok in tokens {
-            // Strip leading '(' characters.
-            let opens = tok.chars().filter(|c| *c == '(').count();
-            let cleaned: String = tok.chars().filter(|c| *c != '(' && *c != ')').collect();
-
-            for _ in 0..opens {
-                depth += 1;
-            }
-
-            if !cleaned.is_empty() {
-                let parent = stack.last().copied();
-                let idx = nodes.len();
-                let label = if cleaned.starts_with('"') {
-                    Some(cleaned.trim_matches('"').to_string())
-                } else {
-                    None
-                };
-                nodes.push(CodeNode::new(&cleaned, label, depth));
-                parents.push(parent);
-                // This node becomes the current context for subsequent children.
-                // Only push to stack if it was opened with '('.
-                // For simplicity, every token is a potential parent.
-                if opens > 0 {
-                    stack.push(idx);
-                }
-            }
-
-            // Count closing ')' to pop stack.
-            let closes = tok.chars().filter(|c| *c == ')').count();
-            for _ in 0..closes {
-                if !stack.is_empty() {
-                    stack.pop();
-                }
-                depth = depth.saturating_sub(1);
+        fn bad(message: &str) -> GraphError {
+            GraphError::Parse {
+                message: message.into(),
             }
         }
 
+        let mut nodes: Vec<CodeNode> = Vec::new();
+        let mut parents: Vec<Option<usize>> = Vec::new();
+        let mut open: Vec<usize> = Vec::new();
+        let mut needs_head = false;
+        let mut chars = sexp.chars().peekable();
+
+        while let Some(c) = chars.next() {
+            if c.is_whitespace() {
+                continue;
+            }
+            if open.is_empty() && !needs_head && !nodes.is_empty() {
+                return Err(bad("input continues after the expression"));
+            }
+            match c {
+                '(' => {
+                    if needs_head {
+                        return Err(bad("a list must start with an atom"));
+                    }
+                    needs_head = true;
+                }
+                ')' => {
+                    if needs_head {
+                        return Err(bad("empty list"));
+                    }
+                    if open.pop().is_none() {
+                        return Err(bad("unmatched ')'"));
+                    }
+                }
+                _ => {
+                    let mut atom = String::from(c);
+                    let label = if c == '"' {
+                        let mut text = String::new();
+                        loop {
+                            let next = chars.next().ok_or_else(|| bad("unterminated string"))?;
+                            atom.push(next);
+                            match next {
+                                '"' => break,
+                                '\\' => {
+                                    let escaped =
+                                        chars.next().ok_or_else(|| bad("unterminated string"))?;
+                                    atom.push(escaped);
+                                    text.push(escaped);
+                                }
+                                other => text.push(other),
+                            }
+                        }
+                        Some(text)
+                    } else {
+                        while let Some(&next) = chars.peek() {
+                            if next.is_whitespace() || next == '(' || next == ')' {
+                                break;
+                            }
+                            atom.push(next);
+                            chars.next();
+                        }
+                        None
+                    };
+                    if nodes.len() == MAX_NODES {
+                        return Err(GraphError::TooLarge);
+                    }
+                    let index = nodes.len();
+                    parents.push(open.last().copied());
+                    nodes.push(CodeNode::new(atom, label, open.len()));
+                    if needs_head {
+                        open.push(index);
+                        needs_head = false;
+                    }
+                }
+            }
+        }
+
+        if needs_head || !open.is_empty() {
+            return Err(bad("unmatched '('"));
+        }
         if nodes.is_empty() {
             return Err(GraphError::EmptyGraph);
         }
@@ -249,8 +369,10 @@ mod tests {
     #[test]
     fn test_add_nodes() {
         let mut g = CodeGraph::new();
-        let a = g.add_node(CodeNode::new("fn", Some("main".into()), 0));
-        let b = g.add_node(CodeNode::new("return", None, 1));
+        let a = g
+            .add_node(CodeNode::new("fn", Some("main".into()), 0))
+            .unwrap();
+        let b = g.add_node(CodeNode::new("return", None, 1)).unwrap();
         assert_eq!(a, 0);
         assert_eq!(b, 1);
         assert_eq!(g.node_count, 2);
@@ -259,8 +381,8 @@ mod tests {
     #[test]
     fn test_add_edge() {
         let mut g = CodeGraph::new();
-        let a = g.add_node(CodeNode::new("fn", None, 0));
-        let b = g.add_node(CodeNode::new("block", None, 1));
+        let a = g.add_node(CodeNode::new("fn", None, 0)).unwrap();
+        let b = g.add_node(CodeNode::new("block", None, 1)).unwrap();
         g.add_edge(a, b).unwrap();
         assert_eq!(g.get(a, b), Some(1.0));
         assert_eq!(g.get(b, a), Some(1.0)); // undirected
@@ -269,16 +391,16 @@ mod tests {
 
     #[test]
     fn test_edge_out_of_bounds() {
-        let mut g = CodeGraph::with_capacity(2);
+        let mut g = CodeGraph::with_capacity(2).unwrap();
         assert!(g.add_edge(0, 5).is_err());
     }
 
     #[test]
     fn test_degree() {
         let mut g = CodeGraph::new();
-        let a = g.add_node(CodeNode::new("a", None, 0));
-        let b = g.add_node(CodeNode::new("b", None, 0));
-        let c = g.add_node(CodeNode::new("c", None, 0));
+        let a = g.add_node(CodeNode::new("a", None, 0)).unwrap();
+        let b = g.add_node(CodeNode::new("b", None, 0)).unwrap();
+        let c = g.add_node(CodeNode::new("c", None, 0)).unwrap();
         g.add_edge(a, b).unwrap();
         g.add_edge(a, c).unwrap();
         assert_eq!(g.degree(a), 2.0);
@@ -288,15 +410,15 @@ mod tests {
     #[test]
     fn test_laplacian() {
         let mut g = CodeGraph::new();
-        let a = g.add_node(CodeNode::new("a", None, 0));
-        let b = g.add_node(CodeNode::new("b", None, 0));
+        let a = g.add_node(CodeNode::new("a", None, 0)).unwrap();
+        let b = g.add_node(CodeNode::new("b", None, 0)).unwrap();
         g.add_edge(a, b).unwrap();
         let lap = g.laplacian();
         // L = [[1, -1], [-1, 1]]
-        assert_eq!(lap[0 * 2 + 0], 1.0);
-        assert_eq!(lap[0 * 2 + 1], -1.0);
-        assert_eq!(lap[1 * 2 + 0], -1.0);
-        assert_eq!(lap[1 * 2 + 1], 1.0);
+        assert_eq!(lap[0], 1.0);
+        assert_eq!(lap[1], -1.0);
+        assert_eq!(lap[2], -1.0);
+        assert_eq!(lap[3], 1.0);
     }
 
     #[test]
@@ -330,7 +452,7 @@ mod tests {
 
     #[test]
     fn test_with_capacity() {
-        let g = CodeGraph::with_capacity(5);
+        let g = CodeGraph::with_capacity(5).unwrap();
         assert_eq!(g.node_count, 5);
         assert_eq!(g.adjacency.len(), 25);
         assert!(g.adjacency.iter().all(|&v| v == 0.0));

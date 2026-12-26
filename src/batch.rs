@@ -6,9 +6,8 @@
 use crate::ast_matrix::CodeGraph;
 use crate::fingerprint::SpectralFingerprint;
 use crate::hash::SpectralHash;
-use crate::similarity::{SimilarityIndex, SimilarityMatch};
+use crate::similarity::SimilarityMatch;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// A function extracted from a source file.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -69,6 +68,8 @@ pub enum BatchError {
     ParseFailed { name: String, error: String },
     #[error("no functions registered")]
     NoFunctions,
+    #[error("similarity thresholds must be finite numbers")]
+    BadThreshold,
 }
 
 impl BatchProcessor {
@@ -106,115 +107,95 @@ impl BatchProcessor {
         });
     }
 
+    /// Fingerprint the functions from index `from` onwards.
+    fn fingerprint_from(&self, from: usize) -> Result<Vec<SpectralFingerprint>, BatchError> {
+        self.functions[from..].iter().map(fingerprint).collect()
+    }
+
+    fn check_thresholds(&self) -> Result<(), BatchError> {
+        if self.duplicate_threshold.is_finite() && self.near_duplicate_threshold.is_finite() {
+            Ok(())
+        } else {
+            Err(BatchError::BadThreshold)
+        }
+    }
+
+    fn pair(&self, a: usize, b: usize, similarity: f64) -> DuplicatePair {
+        let (fa, fb) = (&self.functions[a], &self.functions[b]);
+        DuplicatePair {
+            function_a: fa.name.clone(),
+            function_b: fb.name.clone(),
+            similarity,
+            file_a: fa.file.clone(),
+            file_b: fb.file.clone(),
+        }
+    }
+
     /// Process all registered functions: build graphs, compute fingerprints.
+    ///
+    /// Similarity is [`SpectralFingerprint::size_aware_similarity`]. Pairs at or
+    /// above `near_duplicate_threshold` are listed and clustered. `unique_count`
+    /// is the number of groups left after joining pairs at or above
+    /// `duplicate_threshold`. If any function fails to parse, nothing changes.
     pub fn process(&mut self) -> Result<BatchResult, BatchError> {
         if self.functions.is_empty() {
             return Err(BatchError::NoFunctions);
         }
+        self.check_thresholds()?;
+        self.fingerprints = self.fingerprint_from(0)?;
 
-        self.fingerprints.clear();
-
-        for func in &self.functions {
-            let graph = CodeGraph::from_sexp(&func.sexp).map_err(|e| BatchError::ParseFailed {
-                name: func.name.clone(),
-                error: e.to_string(),
-            })?;
-            let mut fp =
-                SpectralFingerprint::from_graph(&graph).map_err(|_| BatchError::ParseFailed {
-                    name: func.name.clone(),
-                    error: "empty graph".into(),
-                })?;
-            fp.label = Some(format!("{}:{}", func.file, func.name));
-            self.fingerprints.push(fp);
-        }
-
-        let mut index = SimilarityIndex::new();
-        for fp in &self.fingerprints {
-            index.add(fp.clone());
-        }
-
-        // Find duplicates.
-        let dupe_pairs = index.find_duplicates(self.near_duplicate_threshold);
-        let duplicates: Vec<DuplicatePair> = dupe_pairs
-            .iter()
-            .filter(|(_, _, sim)| *sim >= self.near_duplicate_threshold)
-            .map(|(a, b, sim)| {
-                let fa = &self.functions[*a];
-                let fb = &self.functions[*b];
-                DuplicatePair {
-                    function_a: fa.name.clone(),
-                    function_b: fb.name.clone(),
-                    similarity: *sim,
-                    file_a: fa.file.clone(),
-                    file_b: fb.file.clone(),
+        let n = self.fingerprints.len();
+        let mut duplicates = Vec::new();
+        let mut near = Groups::new(n);
+        let mut exact = Groups::new(n);
+        for b in 1..n {
+            for a in 0..b {
+                let similarity = self.fingerprints[a].size_aware_similarity(&self.fingerprints[b]);
+                if similarity >= self.near_duplicate_threshold {
+                    duplicates.push(self.pair(a, b, similarity));
+                    near.join(a, b);
                 }
-            })
-            .collect();
-
-        let exact_dupes: Vec<_> = duplicates
-            .iter()
-            .filter(|d| d.similarity >= self.duplicate_threshold)
-            .collect();
-        let unique_count =
-            self.fingerprints.len() - (exact_dupes.len().min(self.fingerprints.len() / 2));
-
-        // Simple cluster count: count connected components of near-duplicates.
-        let cluster_count = count_clusters(&duplicates, self.functions.len());
+                if similarity >= self.duplicate_threshold {
+                    exact.join(a, b);
+                }
+            }
+        }
 
         Ok(BatchResult {
-            total_functions: self.functions.len(),
-            unique_count,
+            total_functions: n,
+            unique_count: exact.sizes().len(),
             duplicates,
-            cluster_count,
+            cluster_count: near.sizes().iter().filter(|&&size| size > 1).count(),
         })
     }
 
-    /// Incrementally add functions and re-detect duplicates only for new entries.
+    /// Add functions and report the near-duplicate pairs that involve them (or
+    /// any function registered but not yet processed). If any function fails to
+    /// parse, nothing is added.
     pub fn update(
         &mut self,
         new_functions: Vec<FunctionEntry>,
     ) -> Result<Vec<DuplicatePair>, BatchError> {
-        let start_idx = self.functions.len();
+        self.check_thresholds()?;
+        let done = if self.fingerprints.len() <= self.functions.len() {
+            self.fingerprints.len()
+        } else {
+            0
+        };
+        let mut fresh = self.fingerprint_from(done)?;
+        for function in &new_functions {
+            fresh.push(fingerprint(function)?);
+        }
         self.functions.extend(new_functions);
+        self.fingerprints.truncate(done);
+        self.fingerprints.extend(fresh);
 
-        // Compute fingerprints for new functions only.
-        let new_fps: Result<Vec<_>, _> = self.functions[start_idx..]
-            .iter()
-            .map(|func| {
-                let graph =
-                    CodeGraph::from_sexp(&func.sexp).map_err(|e| BatchError::ParseFailed {
-                        name: func.name.clone(),
-                        error: e.to_string(),
-                    })?;
-                let mut fp = SpectralFingerprint::from_graph(&graph).map_err(|_| {
-                    BatchError::ParseFailed {
-                        name: func.name.clone(),
-                        error: "empty graph".into(),
-                    }
-                })?;
-                fp.label = Some(format!("{}:{}", func.file, func.name));
-                Ok(fp)
-            })
-            .collect();
-
-        let new_fps = new_fps?;
-        self.fingerprints.extend(new_fps);
-
-        // Check new fingerprints against all existing.
         let mut new_dupes = Vec::new();
-        for new_i in start_idx..self.fingerprints.len() {
-            for old_i in 0..new_i {
-                let sim = self.fingerprints[old_i].cosine_similarity(&self.fingerprints[new_i]);
-                if sim >= self.near_duplicate_threshold {
-                    let fa = &self.functions[old_i];
-                    let fb = &self.functions[new_i];
-                    new_dupes.push(DuplicatePair {
-                        function_a: fa.name.clone(),
-                        function_b: fb.name.clone(),
-                        similarity: sim,
-                        file_a: fa.file.clone(),
-                        file_b: fb.file.clone(),
-                    });
+        for b in done..self.fingerprints.len() {
+            for a in 0..b {
+                let similarity = self.fingerprints[a].size_aware_similarity(&self.fingerprints[b]);
+                if similarity >= self.near_duplicate_threshold {
+                    new_dupes.push(self.pair(a, b, similarity));
                 }
             }
         }
@@ -238,7 +219,7 @@ impl BatchProcessor {
         candidates
             .into_iter()
             .filter_map(|c| {
-                let fp = &self.fingerprints[c.index];
+                let fp = self.fingerprints.get(c.index)?;
                 let score = query.cosine_similarity(fp);
                 if score >= exact_threshold {
                     Some(SimilarityMatch {
@@ -260,65 +241,48 @@ impl Default for BatchProcessor {
     }
 }
 
-/// Count connected components (clusters) from duplicate pairs using union-find.
-fn count_clusters(duplicates: &[DuplicatePair], _total: usize) -> usize {
-    if duplicates.is_empty() {
-        return 0;
-    }
-
-    // Map function names to indices.
-    let mut name_to_idx: HashMap<String, usize> = HashMap::new();
-    let mut idx = 0;
-    for d in duplicates {
-        if !name_to_idx.contains_key(&d.function_a) {
-            name_to_idx.insert(d.function_a.clone(), idx);
-            idx += 1;
-        }
-        if !name_to_idx.contains_key(&d.function_b) {
-            name_to_idx.insert(d.function_b.clone(), idx);
-            idx += 1;
-        }
-    }
-
-    let n = name_to_idx.len();
-    let mut parent: Vec<usize> = (0..n).collect();
-
-    let find = |parent: &mut Vec<usize>, x: usize| -> usize {
-        let mut root = x;
-        while parent[root] != root {
-            root = parent[root];
-        }
-        // Path compression.
-        let mut current = x;
-        while parent[current] != root {
-            let next = parent[current];
-            parent[current] = root;
-            current = next;
-        }
-        root
+fn fingerprint(function: &FunctionEntry) -> Result<SpectralFingerprint, BatchError> {
+    let failed = |error: String| BatchError::ParseFailed {
+        name: function.name.clone(),
+        error,
     };
+    let graph = CodeGraph::from_sexp(&function.sexp).map_err(|e| failed(e.to_string()))?;
+    let mut fp = SpectralFingerprint::from_graph(&graph).map_err(|e| failed(e.to_string()))?;
+    fp.label = Some(format!("{}:{}", function.file, function.name));
+    Ok(fp)
+}
 
-    let union = |parent: &mut Vec<usize>, a: usize, b: usize| {
-        let ra = find(parent, a);
-        let rb = find(parent, b);
-        if ra != rb {
-            parent[ra] = rb;
+/// Union-find over function indices.
+struct Groups(Vec<usize>);
+
+impl Groups {
+    fn new(n: usize) -> Self {
+        Self((0..n).collect())
+    }
+
+    fn root(&mut self, mut x: usize) -> usize {
+        while self.0[x] != x {
+            self.0[x] = self.0[self.0[x]];
+            x = self.0[x];
         }
-    };
-
-    for d in duplicates {
-        let a = name_to_idx[&d.function_a];
-        let b = name_to_idx[&d.function_b];
-        union(&mut parent, a, b);
+        x
     }
 
-    // Count unique roots.
-    let mut roots = std::collections::HashSet::new();
-    for i in 0..n {
-        roots.insert(find(&mut parent, i));
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.root(a), self.root(b));
+        self.0[a] = b;
     }
 
-    roots.len()
+    /// The size of every group.
+    fn sizes(&mut self) -> Vec<usize> {
+        let mut sizes = vec![0usize; self.0.len()];
+        for x in 0..self.0.len() {
+            let root = self.root(x);
+            sizes[root] += 1;
+        }
+        sizes.retain(|&size| size > 0);
+        sizes
+    }
 }
 
 #[cfg(test)]
@@ -421,46 +385,5 @@ mod tests {
         let bp = BatchProcessor::default();
         assert!(bp.functions.is_empty());
         assert_eq!(bp.duplicate_threshold, 0.98);
-    }
-
-    #[test]
-    fn test_cluster_count_no_dupes() {
-        let count = count_clusters(&[], 5);
-        assert_eq!(count, 0);
-    }
-
-    #[test]
-    fn test_cluster_count_one_cluster() {
-        let dupes = vec![DuplicatePair {
-            function_a: "a".into(),
-            function_b: "b".into(),
-            similarity: 0.95,
-            file_a: "x.rs".into(),
-            file_b: "y.rs".into(),
-        }];
-        let count = count_clusters(&dupes, 2);
-        assert_eq!(count, 1);
-    }
-
-    #[test]
-    fn test_cluster_count_two_clusters() {
-        let dupes = vec![
-            DuplicatePair {
-                function_a: "a".into(),
-                function_b: "b".into(),
-                similarity: 0.95,
-                file_a: "x.rs".into(),
-                file_b: "y.rs".into(),
-            },
-            DuplicatePair {
-                function_a: "c".into(),
-                function_b: "d".into(),
-                similarity: 0.92,
-                file_a: "z.rs".into(),
-                file_b: "w.rs".into(),
-            },
-        ];
-        let count = count_clusters(&dupes, 4);
-        assert_eq!(count, 2);
     }
 }

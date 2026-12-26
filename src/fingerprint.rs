@@ -5,6 +5,7 @@
 //! via cosine similarity, L2 distance, and Jaccard on binarized values.
 
 use crate::ast_matrix::CodeGraph;
+use crate::eigen::extreme_eigenvalues;
 use serde::{Deserialize, Serialize};
 
 /// Fixed fingerprint length (number of eigenvalue slots).
@@ -12,11 +13,43 @@ pub const FINGERPRINT_LEN: usize = 64;
 
 /// A spectral fingerprint: a fixed-length, L2-normalized vector of eigenvalues.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(try_from = "Saved")]
 pub struct SpectralFingerprint {
     /// The eigenvalue vector (length = `FINGERPRINT_LEN`).
     pub eigenvalues: Vec<f64>,
     /// Optional label identifying the source function.
     pub label: Option<String>,
+    /// Length of the eigenvalue vector before normalization. It grows with the
+    /// size of the graph, which the normalized vector no longer shows.
+    pub scale: f64,
+}
+
+/// The serialized form, checked before it becomes a fingerprint.
+#[derive(Deserialize)]
+struct Saved {
+    eigenvalues: Vec<f64>,
+    label: Option<String>,
+    scale: f64,
+}
+
+impl TryFrom<Saved> for SpectralFingerprint {
+    type Error = FingerprintError;
+
+    fn try_from(saved: Saved) -> Result<Self, FingerprintError> {
+        let finite = saved.eigenvalues.iter().all(|x| x.is_finite());
+        if saved.eigenvalues.len() != FINGERPRINT_LEN
+            || !finite
+            || !saved.scale.is_finite()
+            || saved.scale < 0.0
+        {
+            return Err(FingerprintError::Invalid);
+        }
+        Ok(Self {
+            eigenvalues: saved.eigenvalues,
+            label: saved.label,
+            scale: saved.scale,
+        })
+    }
 }
 
 /// Errors during fingerprint computation.
@@ -24,26 +57,29 @@ pub struct SpectralFingerprint {
 pub enum FingerprintError {
     #[error("graph is empty, cannot compute fingerprint")]
     EmptyGraph,
+    #[error("graph is inconsistent, too large, not symmetric or has unusable weights")]
+    InvalidGraph,
+    #[error("fingerprint values are unusable (not finite, or the wrong length)")]
+    Invalid,
 }
 
 impl SpectralFingerprint {
     /// Compute a spectral fingerprint from a [`CodeGraph`].
     ///
-    /// Uses power iteration to find eigenvalues of the adjacency matrix,
-    /// then normalizes to a fixed length by padding with zeros or truncating.
-    /// Finally, L2-normalizes the vector.
+    /// Takes the eigenvalues of the adjacency matrix that are largest in
+    /// absolute value (positive before negative on a tie), pads with zeros to
+    /// [`FINGERPRINT_LEN`] and L2-normalizes. Only the shape of the graph is
+    /// used: node types and labels are ignored.
     pub fn from_graph(graph: &CodeGraph) -> Result<Self, FingerprintError> {
         if graph.node_count == 0 {
             return Err(FingerprintError::EmptyGraph);
         }
-        let n = graph.node_count;
-        let eigenvalues = compute_eigenvalues(&graph.adjacency, n);
-        let mut fp = normalize_to_length(eigenvalues, FINGERPRINT_LEN);
-        l2_normalize(&mut fp);
-        Ok(Self {
-            eigenvalues: fp,
-            label: None,
-        })
+        if !graph.is_valid() {
+            return Err(FingerprintError::InvalidGraph);
+        }
+        let mut values = extreme_eigenvalues(&graph.adjacency, graph.node_count, FINGERPRINT_LEN);
+        order_by_magnitude(&mut values);
+        Self::from_eigenvalues(values)
     }
 
     /// Compute fingerprint with a label.
@@ -56,14 +92,30 @@ impl SpectralFingerprint {
         Ok(fp)
     }
 
-    /// Create a fingerprint directly from eigenvalue data (for testing / deserialization).
-    pub fn from_eigenvalues(eigenvalues: Vec<f64>) -> Self {
-        let mut fp = normalize_to_length(eigenvalues, FINGERPRINT_LEN);
-        l2_normalize(&mut fp);
-        Self {
-            eigenvalues: fp,
-            label: None,
+    /// Create a fingerprint directly from eigenvalue data. Values past
+    /// [`FINGERPRINT_LEN`] are dropped; non-finite values are an error.
+    pub fn from_eigenvalues(mut values: Vec<f64>) -> Result<Self, FingerprintError> {
+        values.resize(FINGERPRINT_LEN, 0.0);
+        if values.iter().any(|x| !x.is_finite()) {
+            return Err(FingerprintError::Invalid);
         }
+        // Divide by the largest value first so that squaring cannot overflow.
+        let largest = values.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        let mut scale = 0.0;
+        if largest > 0.0 {
+            values.iter_mut().for_each(|x| *x /= largest);
+            let norm = values.iter().map(|x| x * x).sum::<f64>().sqrt();
+            values.iter_mut().for_each(|x| *x /= norm);
+            scale = largest * norm;
+            if !scale.is_finite() {
+                return Err(FingerprintError::Invalid);
+            }
+        }
+        Ok(Self {
+            eigenvalues: values,
+            label: None,
+            scale,
+        })
     }
 
     /// Cosine similarity between two fingerprints (1.0 = identical direction).
@@ -76,10 +128,24 @@ impl SpectralFingerprint {
             .sum();
         let norm_a: f64 = self.eigenvalues.iter().map(|x| x * x).sum::<f64>().sqrt();
         let norm_b: f64 = other.eigenvalues.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if norm_a == 0.0 && norm_b == 0.0 {
+            return 1.0;
+        }
         if norm_a == 0.0 || norm_b == 0.0 {
             return 0.0;
         }
         dot / (norm_a * norm_b)
+    }
+
+    /// Cosine similarity multiplied by the ratio of the smaller [`scale`] to
+    /// the larger. Cosine alone ignores size: every star, whatever its number
+    /// of children, has the same direction. Duplicate detection uses this.
+    ///
+    /// [`scale`]: SpectralFingerprint::scale
+    pub fn size_aware_similarity(&self, other: &SpectralFingerprint) -> f64 {
+        let (small, large) = (self.scale.min(other.scale), self.scale.max(other.scale));
+        let ratio = if large > 0.0 { small / large } else { 1.0 };
+        self.cosine_similarity(other) * ratio
     }
 
     /// L2 (Euclidean) distance between two fingerprints.
@@ -121,98 +187,25 @@ impl SpectralFingerprint {
     }
 }
 
-/// Compute eigenvalues via iterative deflation using power iteration.
-///
-/// Finds the top `min(n, FINGERPRINT_LEN)` eigenvalues by repeatedly:
-/// 1. Running power iteration to find the dominant eigenvalue/eigenvector
-/// 2. Deflating the matrix: A' = A - λ * v * v^T
-fn compute_eigenvalues(matrix: &[f64], n: usize) -> Vec<f64> {
-    if n == 0 {
-        return Vec::new();
-    }
-    let max_eigs = n.min(FINGERPRINT_LEN);
-    let mut a = matrix.to_vec();
-    let mut eigenvalues = Vec::with_capacity(max_eigs);
-
-    for _ in 0..max_eigs {
-        let (eigenvalue, eigenvector) = power_iteration(&a, n, 100, 1e-10);
-        if eigenvalue.abs() < 1e-12 {
-            break;
-        }
-        eigenvalues.push(eigenvalue);
-        // Deflate: A = A - λ * v * v^T
-        deflate(&mut a, n, eigenvalue, &eigenvector);
-    }
-
-    // Sort by absolute value descending.
-    eigenvalues.sort_by(|a, b| {
-        b.abs()
-            .partial_cmp(&a.abs())
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    eigenvalues
-}
-
-/// Power iteration: find the dominant eigenvalue and eigenvector of an n×n matrix.
-fn power_iteration(matrix: &[f64], n: usize, max_iters: usize, tolerance: f64) -> (f64, Vec<f64>) {
-    // Start with a random-ish vector.
-    let mut v = vec![1.0; n];
-    for (i, vi) in v.iter_mut().enumerate().take(n) {
-        *vi = (i as f64 * 0.1 + 1.0).sin();
-    }
-    l2_normalize(&mut v);
-
-    let mut eigenvalue = 0.0_f64;
-    for _ in 0..max_iters {
-        // Multiply: w = A * v
-        let mut w = vec![0.0; n];
-        for i in 0..n {
-            for j in 0..n {
-                w[i] += matrix[i * n + j] * v[j];
-            }
-        }
-        let new_eigenvalue = dot(&v, &w);
-        l2_normalize(&mut w);
-        // Check convergence.
-        if (new_eigenvalue - eigenvalue).abs() < tolerance {
-            eigenvalue = new_eigenvalue;
-            v = w;
-            break;
-        }
-        eigenvalue = new_eigenvalue;
-        v = w;
-    }
-    (eigenvalue, v)
-}
-
-/// Deflate a matrix by subtracting the rank-1 component λ * v * v^T.
-fn deflate(matrix: &mut [f64], n: usize, eigenvalue: f64, eigenvector: &[f64]) {
-    for i in 0..n {
-        for j in 0..n {
-            matrix[i * n + j] -= eigenvalue * eigenvector[i] * eigenvector[j];
+/// Sort by absolute value, largest first. Values equal in magnitude up to
+/// rounding are ordered positive first, so that the order does not depend on
+/// the rounding.
+fn order_by_magnitude(values: &mut [f64]) {
+    for x in values.iter_mut() {
+        if x.abs() < 1e-9 {
+            *x = 0.0;
         }
     }
-}
-
-/// Pad or truncate eigenvalues to a fixed length.
-fn normalize_to_length(mut eigenvalues: Vec<f64>, target_len: usize) -> Vec<f64> {
-    eigenvalues.resize(target_len, 0.0);
-    eigenvalues
-}
-
-/// L2-normalize a vector in place. If the vector is all zeros, leave it.
-fn l2_normalize(v: &mut [f64]) {
-    let norm: f64 = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-    if norm > 0.0 {
-        for x in v.iter_mut() {
-            *x /= norm;
+    values.sort_by(|a, b| b.abs().total_cmp(&a.abs()));
+    let mut start = 0;
+    while start < values.len() {
+        let mut end = start + 1;
+        while end < values.len() && values[end - 1].abs() - values[end].abs() < 1e-8 {
+            end += 1;
         }
+        values[start..end].sort_by(|a, b| b.total_cmp(a));
+        start = end;
     }
-}
-
-/// Dot product of two vectors.
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
 }
 
 #[cfg(test)]
@@ -274,9 +267,9 @@ mod tests {
         let g2 = CodeGraph::from_tree(nodes2, &parents2).unwrap();
         let fp1 = SpectralFingerprint::from_graph(&g1).unwrap();
         let fp2 = SpectralFingerprint::from_graph(&g2).unwrap();
-        let sim = fp1.cosine_similarity(&fp2);
-        // Different graphs should have similarity < 1.0 but may not be 0.
-        assert!(sim < 1.0);
+        // Both graphs are stars, whose spectra differ only in size.
+        assert!((fp1.cosine_similarity(&fp2) - 1.0).abs() < 1e-9);
+        assert!(fp1.size_aware_similarity(&fp2) < 0.9);
     }
 
     #[test]
@@ -311,15 +304,15 @@ mod tests {
     #[test]
     fn test_jaccard_all_positive() {
         // If all eigenvalues > 0 in both, Jaccard should be 1.0.
-        let fp1 = SpectralFingerprint::from_eigenvalues(vec![1.0, 2.0, 3.0]);
-        let fp2 = SpectralFingerprint::from_eigenvalues(vec![3.0, 2.0, 1.0]);
+        let fp1 = SpectralFingerprint::from_eigenvalues(vec![1.0, 2.0, 3.0]).unwrap();
+        let fp2 = SpectralFingerprint::from_eigenvalues(vec![3.0, 2.0, 1.0]).unwrap();
         let sim = fp1.jaccard_similarity(&fp2);
         assert!((sim - 1.0).abs() < 1e-10);
     }
 
     #[test]
     fn test_from_eigenvalues() {
-        let fp = SpectralFingerprint::from_eigenvalues(vec![3.0, 1.0, 0.5]);
+        let fp = SpectralFingerprint::from_eigenvalues(vec![3.0, 1.0, 0.5]).unwrap();
         assert_eq!(fp.eigenvalues.len(), FINGERPRINT_LEN);
     }
 
@@ -332,30 +325,7 @@ mod tests {
 
     #[test]
     fn test_as_slice() {
-        let fp = SpectralFingerprint::from_eigenvalues(vec![1.0]);
+        let fp = SpectralFingerprint::from_eigenvalues(vec![1.0]).unwrap();
         assert_eq!(fp.as_slice().len(), FINGERPRINT_LEN);
-    }
-
-    #[test]
-    fn test_power_iteration_2x2() {
-        // [[2,1],[1,2]] has eigenvalues 3 and 1.
-        let matrix = vec![2.0, 1.0, 1.0, 2.0];
-        let (eigenvalue, _) = power_iteration(&matrix, 2, 200, 1e-12);
-        assert!((eigenvalue - 3.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_l2_normalize() {
-        let mut v = vec![3.0, 4.0];
-        l2_normalize(&mut v);
-        assert!((v[0] - 0.6).abs() < 1e-10);
-        assert!((v[1] - 0.8).abs() < 1e-10);
-    }
-
-    #[test]
-    fn test_l2_normalize_zero() {
-        let mut v = vec![0.0, 0.0];
-        l2_normalize(&mut v);
-        assert_eq!(v, vec![0.0, 0.0]);
     }
 }

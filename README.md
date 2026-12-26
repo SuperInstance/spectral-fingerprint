@@ -7,7 +7,7 @@ Spectral fingerprinting for code similarity — eigenvalue decomposition of AST 
 
 ## The Big Idea
 
-Every function's abstract syntax tree has a **shape** — a topology of parent-child relationships between nodes. Two functions with similar structure (e.g., both have nested `if`-`return` patterns) should look similar even if they use different variable names or literals.
+Every function's abstract syntax tree has a **shape** — a topology of parent-child relationships between nodes. Two functions with the same structure look the same even if they use different variable names or literals. Only the shape of the tree is used: node types are ignored too, so a `for` and an `if` with the same children are identical.
 
 **Spectral fingerprinting** converts that shape into a fixed-length vector:
 
@@ -15,7 +15,9 @@ Every function's abstract syntax tree has a **shape** — a topology of parent-c
 2. **Adjacency Matrix → Eigenvalues**: The eigenvalues of the adjacency matrix capture its structural properties — connectivity, branching factor, depth distribution.
 3. **Eigenvalues → Fingerprint**: We extract the top 64 eigenvalues (by absolute value), pad with zeros if needed, and L2-normalize the result.
 
-The result is a **64-dimensional vector** that serves as a structural "DNA barcode" for the function. Similar code → similar eigenvalues → similar fingerprints.
+The result is a **64-dimensional vector**, a compact summary of the shape. It is not unique: different trees can share a spectrum. Treat a match as a candidate to look at, not as proof.
+
+Normalizing removes size (every star, whatever its number of children, points the same way), so each fingerprint also keeps its `scale`, the length before normalizing. Duplicate detection uses `size_aware_similarity`, the cosine similarity multiplied by the ratio of the smaller scale to the larger.
 
 ## Why Eigenvalues Capture Structure
 
@@ -26,19 +28,11 @@ An adjacency matrix `A` of a graph `G` encodes all connectivity information. Its
 - **The spectral gap** (difference between the two largest eigenvalues) relates to expansion properties and connectivity robustness.
 - **Negative eigenvalues** indicate bipartite-like substructures (alternating node types in the AST).
 
-Because AST topology changes smoothly with structural changes (adding a node shifts eigenvalues slightly, not randomly), eigenvalue fingerprints are **stable under small edits** while remaining **discriminative** between genuinely different structures.
+## Computing the eigenvalues
 
-## Power Iteration
+No external linear algebra library is needed. The adjacency matrix is reduced to tridiagonal form by Householder reflections, and the eigenvalues are found by bisection on its Sturm sequence. A tree's eigenvalues come in pairs `+λ` and `-λ`, so power iteration does not work here.
 
-We compute eigenvalues using **iterative deflation with power iteration** — no external linear algebra libraries needed:
-
-1. Start with random vector `v`
-2. Repeatedly compute `v ← A·v` and normalize (power iteration)
-3. The Rayleigh quotient `vᵀAv / vᵀv` converges to the dominant eigenvalue `λ₁`
-4. **Deflate**: set `A ← A - λ₁·vvᵀ` to remove the found component
-5. Repeat to find `λ₂, λ₃, ...` until convergence or reaching 64 eigenvalues
-
-This converges because the dominant eigenvector grows fastest under repeated multiplication. After each deflation, the next-largest eigenvalue becomes dominant.
+The matrix is dense, so a graph is limited to `MAX_NODES` (2048) nodes.
 
 ## Similarity Measures
 
@@ -52,7 +46,7 @@ Three comparison methods are provided:
 
 ## Locality-Sensitive Hashing
 
-For large codebases, brute-force O(n²) comparison is expensive. We provide **LSH via random projections**:
+**LSH via random projections** narrows down which fingerprints to compare:
 
 1. Generate 128 random projection vectors
 2. Hash each fingerprint by computing `sign(projection · fingerprint)` for each projection
@@ -60,7 +54,7 @@ For large codebases, brute-force O(n²) comparison is expensive. We provide **LS
 4. Candidates sharing any sub-hash bucket are approximate neighbors
 5. Verify with exact cosine similarity
 
-This gives **sub-linear** candidate retrieval with high recall for similar fingerprints.
+Identical fingerprints are always found; similar ones usually are, without a guarantee. The lookup itself scans every entry, so it saves cosine computations rather than changing the growth rate.
 
 ## Quick Start
 
@@ -81,7 +75,8 @@ let graph = CodeGraph::from_tree(nodes, &parents).unwrap();
 let fp = SpectralFingerprint::from_graph(&graph).unwrap();
 
 // Compare two fingerprints
-let similarity = fp.cosine_similarity(&other_fingerprint);
+let other = SpectralFingerprint::from_graph(&graph).unwrap();
+assert!(fp.size_aware_similarity(&other) > 0.99);
 ```
 
 ## Batch Processing
@@ -102,19 +97,15 @@ println!("Found {} duplicate pairs", result.duplicates.len());
 ```rust
 use spectral_fingerprint::{CodeGraph, StructuralDiff};
 
+let old_graph = CodeGraph::from_sexp("(fn foo (if (return 1)))").unwrap();
+let new_graph = CodeGraph::from_sexp("(fn foo (if (return 1)) (assign x))").unwrap();
 let diff = StructuralDiff::diff(&old_graph, &new_graph);
 println!("{}", diff.report());
-// Structural Diff: 3 → 4 nodes
-//   Added: 1  Removed: 0  Unchanged: 3
-//   Spectral distance: 0.234
-//   Spectral similarity: 0.972
-//   Edit distance (approx): 0.23
-// + [  3] assign
 ```
 
 ## Architecture
 
-```
+```text
 ┌─────────────────────────────────────────────────────────────┐
 │                      Source Code (AST)                       │
 └────────────────────────┬────────────────────────────────────┘
@@ -122,7 +113,7 @@ println!("{}", diff.report());
                     ┌────▼────┐
                     │CodeGraph│  ast_matrix.rs — adjacency matrix + node metadata
                     └────┬────┘
-                         │ eigenvalue decomposition (power iteration + deflation)
+                         │ eigenvalue decomposition (Householder + bisection)
                     ┌────▼─────────────┐
                     │SpectralFingerprint│  fingerprint.rs — 64-dim L2-normalized vector
                     └────┬─────────────┘
@@ -152,10 +143,23 @@ println!("{}", diff.report());
 
 ## Design Principles
 
-- **Pure Rust** — no `unsafe`, no external math libraries (eigenvalue solver built from scratch)
+- **Pure Rust** — no `unsafe`, no external math libraries (own eigenvalue solver)
 - **Fixed-length fingerprints** — 64 eigenvalues regardless of input graph size
-- **Serde-friendly** — all types implement `Serialize`/`Deserialize`
-- **Zero-cost abstractions** — flat `Vec<f64>` adjacency matrices, no trait objects
+- **Serde-friendly** — the data types implement `Serialize`/`Deserialize`, and graphs and fingerprints are checked when loaded
+- **Plain data** — flat `Vec<f64>` adjacency matrices, no trait objects
+
+## Install
+
+```toml
+[dependencies]
+spectral-fingerprint = "0.2"
+```
+
+See crates.io for the published version.
+
+## Version history
+
+See CHANGELOG.md. 0.1.0 computed wrong eigenvalues for trees; fingerprints saved by it must be recomputed and do not load.
 
 ## License
 

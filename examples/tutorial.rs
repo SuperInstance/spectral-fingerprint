@@ -44,9 +44,9 @@ fn main() {
 
     // ── Lesson 2: Computing Fingerprints ────────────────────────
     println!("━━━ Lesson 2: Eigenvalues as Structural DNA ━━━\n");
-    println!("Power iteration finds the dominant eigenvalue. Deflation\n");
-    println!("removes it and finds the next. After 64 iterations, we have\n");
-    println!("a fixed-length vector that captures graph structure.\n");
+    println!("The eigenvalues of the adjacency matrix are computed, and the\n");
+    println!("64 largest in magnitude are kept. The result is\n");
+    println!("a fixed-length vector that summarises graph shape.\n");
 
     let fp = SpectralFingerprint::from_graph_labeled(&graph, "compute").unwrap();
     println!("  Fingerprint length: {}", fp.eigenvalues.len());
