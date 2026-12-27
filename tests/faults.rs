@@ -63,3 +63,15 @@ fn text_that_is_not_one_expression_is_refused() {
     // A head glued to a parenthesis is still two nodes.
     assert_eq!(CodeGraph::from_sexp("(a(b))").unwrap().node_count, 2);
 }
+
+#[test]
+fn tiny_edge_weights_are_not_turned_into_large_eigenvalues() {
+    let mut g = CodeGraph::with_capacity(4).unwrap();
+    for i in 0..4 {
+        for j in 0..4 {
+            g.adjacency[i * 4 + j] = if i == j { 0.0 } else { 1e-200 };
+        }
+    }
+    let f = SpectralFingerprint::from_graph(&g).unwrap();
+    assert_eq!(f.scale, 0.0, "{f:?}");
+}

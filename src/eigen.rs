@@ -7,7 +7,10 @@
 /// The `count` smallest and `count` largest eigenvalues (each once) of the
 /// symmetric row-major `n` by `n` matrix.
 pub(crate) fn extreme_eigenvalues(matrix: &[f64], n: usize, count: usize) -> Vec<f64> {
-    let (diag, off) = tridiagonalize(matrix.to_vec(), n);
+    // Entries this small would underflow when squared; their eigenvalues are
+    // far below the size that counts as zero anyway.
+    let tiny = |x: &f64| if x.abs() < 1e-100 { 0.0 } else { *x };
+    let (diag, off) = tridiagonalize(matrix.iter().map(tiny).collect(), n);
     let radius = (0..n)
         .map(|i| {
             let before = if i > 0 { off[i - 1].abs() } else { 0.0 };
