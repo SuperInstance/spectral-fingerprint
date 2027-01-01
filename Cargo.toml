@@ -2,7 +2,7 @@
 rust-version = "1.70"
 readme = "README.md"
 name = "spectral-fingerprint"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/SuperInstance/spectral-fingerprint"

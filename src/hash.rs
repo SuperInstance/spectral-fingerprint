@@ -2,9 +2,10 @@
 //!
 //! [`SpectralHash`] hashes eigenvalue vectors into fixed-length bit strings.
 //! Fingerprints with similar eigenvalues tend to share hash buckets, enabling
-//! sub-linear candidate retrieval before exact comparison.
+//! filtering candidates before exact comparison (the lookup
+//! itself still scans every entry).
 
-use crate::fingerprint::{FINGERPRINT_LEN, SpectralFingerprint};
+use crate::fingerprint::{SpectralFingerprint, FINGERPRINT_LEN};
 use serde::{Deserialize, Serialize};
 
 /// Number of hash bits.
@@ -50,20 +51,14 @@ impl SpectralHash {
     fn generate_projections() -> Vec<Vec<f64>> {
         let mut rng = LcgRng::new(42);
         (0..HASH_BITS)
-            .map(|_| {
-                (0..FINGERPRINT_LEN)
-                    .map(|_| {
-                    rng.next_f64() - 0.5
-                    })
-                    .collect()
-            })
+            .map(|_| (0..FINGERPRINT_LEN).map(|_| rng.next_f64() - 0.5).collect())
             .collect()
     }
 
     /// Hash a fingerprint into a `HASH_BITS`-bit value.
     pub fn hash(&self, fp: &SpectralFingerprint) -> BucketKey {
         let mut bits: BucketKey = 0;
-        for (i, proj) in self.projections.iter().enumerate() {
+        for (i, proj) in self.projections.iter().take(HASH_BITS).enumerate() {
             let dot: f64 = fp
                 .eigenvalues
                 .iter()
@@ -81,12 +76,12 @@ impl SpectralHash {
     pub fn insert(&mut self, fp: &SpectralFingerprint, index: usize) {
         let full_hash = self.hash(fp);
         let bits_per_table = HASH_BITS / NUM_TABLES;
-        for table_idx in 0..NUM_TABLES {
+        for (table_idx, table) in self.tables.iter_mut().take(NUM_TABLES).enumerate() {
             // Extract a sub-key for this table.
             let shift = (table_idx * bits_per_table) as u128;
             let mask: BucketKey = (1u128 << bits_per_table) - 1;
             let sub_key = (full_hash >> shift) & mask;
-            self.tables[table_idx].push((sub_key, index));
+            table.push((sub_key, index));
         }
     }
 
@@ -99,11 +94,11 @@ impl SpectralHash {
         let mut hit_counts: std::collections::HashMap<usize, usize> =
             std::collections::HashMap::new();
 
-        for table_idx in 0..NUM_TABLES {
+        for (table_idx, table) in self.tables.iter().take(NUM_TABLES).enumerate() {
             let shift = (table_idx * bits_per_table) as u128;
             let mask: BucketKey = (1u128 << bits_per_table) - 1;
             let sub_key = (full_hash >> shift) & mask;
-            for (key, index) in &self.tables[table_idx] {
+            for (key, index) in table {
                 if *key == sub_key {
                     *hit_counts.entry(*index).or_insert(0) += 1;
                 }
@@ -146,7 +141,10 @@ impl LcgRng {
 
     fn next_u64(&mut self) -> u64 {
         // Constants from Numerical Recipes.
-        self.state = self.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.state = self
+            .state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         self.state
     }
 
@@ -161,7 +159,7 @@ mod tests {
     use crate::fingerprint::SpectralFingerprint;
 
     fn make_fp(eigenvalues: Vec<f64>) -> SpectralFingerprint {
-        SpectralFingerprint::from_eigenvalues(eigenvalues)
+        SpectralFingerprint::from_eigenvalues(eigenvalues).unwrap()
     }
 
     #[test]
@@ -217,9 +215,8 @@ mod tests {
 
     #[test]
     fn test_build_index() {
-        let fps: Vec<SpectralFingerprint> = (0..10)
-            .map(|i| make_fp(vec![i as f64, i as f64]))
-            .collect();
+        let fps: Vec<SpectralFingerprint> =
+            (0..10).map(|i| make_fp(vec![i as f64, i as f64])).collect();
         let lsh = SpectralHash::build_index(&fps);
         assert_eq!(lsh.tables.len(), NUM_TABLES);
         // Each table should have 10 entries.

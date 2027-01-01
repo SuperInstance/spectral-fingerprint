@@ -5,8 +5,9 @@
 //! This crate converts code structure into compact, fixed-length "fingerprints" using
 //! eigenvalue decomposition. A function's AST becomes an adjacency matrix; the eigenvalues
 //! form a 64-dimensional vector that captures structural topology and is invariant to node
-//! ordering. Two functions with similar structure produce similar fingerprints regardless
-//! of variable names or literal values.
+//! ordering. Functions with the same tree shape get the same fingerprint, whatever their
+//! names, literals or node types. Different shapes can share a spectrum, so a
+//! match is a candidate rather than proof.
 //!
 //! ## The Key Insight
 //!
@@ -14,9 +15,6 @@
 //! eigenvalue decomposition `A = QΛQᵀ` reveals fundamental structural properties:
 //! the largest eigenvalue correlates with graph density, the eigenvalue spectrum determines
 //! path counts between nodes, and the spectral gap relates to connectivity robustness.
-//! Because AST topology changes smoothly with structural edits, eigenvalue fingerprints
-//! are **stable under small changes** while remaining **discriminative** between different
-//! structures.
 //!
 //! ## Architecture
 //!
@@ -28,7 +26,7 @@
 //!                     ┌────▼────┐
 //!                     │CodeGraph│  ast_matrix.rs — adjacency matrix + node metadata
 //!                     └────┬────┘
-//!                          │ eigenvalue decomposition (power iteration + deflation)
+//!                          │ eigenvalue decomposition (Householder + bisection)
 //!                     ┌────▼─────────────┐
 //!                     │SpectralFingerprint│  fingerprint.rs — 64-dim L2-normalized vector
 //!                     └────┬─────────────┘
@@ -68,17 +66,22 @@
 //! assert!(similarity > 0.99);
 //! ```
 
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
 pub mod ast_matrix;
 pub mod batch;
 pub mod diff;
+mod eigen;
 pub mod fingerprint;
 pub mod hash;
 pub mod similarity;
 
 // Re-export key types.
-pub use ast_matrix::{CodeGraph, CodeNode};
-pub use batch::{BatchProcessor, BatchResult, DuplicatePair, FunctionEntry};
+pub use ast_matrix::{CodeGraph, CodeNode, GraphError, MAX_NODES};
+pub use batch::{BatchError, BatchProcessor, BatchResult, DuplicatePair, FunctionEntry};
 pub use diff::{DiffEntry, StructuralDiff};
-pub use fingerprint::{FINGERPRINT_LEN, SpectralFingerprint};
+pub use fingerprint::{FingerprintError, SpectralFingerprint, FINGERPRINT_LEN};
 pub use hash::{SpectralHash, HASH_BITS, NUM_TABLES};
 pub use similarity::{Cluster, SimilarityIndex, SimilarityMatch};

@@ -28,7 +28,10 @@ fn main() {
 
     println!("  Graph: fn(compute) → if → {{return, assign}}");
     println!("  Nodes: {}", graph.node_count);
-    println!("  Adjacency matrix ({}×{}):", graph.node_count, graph.node_count);
+    println!(
+        "  Adjacency matrix ({}×{}):",
+        graph.node_count, graph.node_count
+    );
     for i in 0..graph.node_count {
         print!("    ");
         for j in 0..graph.node_count {
@@ -41,9 +44,9 @@ fn main() {
 
     // ── Lesson 2: Computing Fingerprints ────────────────────────
     println!("━━━ Lesson 2: Eigenvalues as Structural DNA ━━━\n");
-    println!("Power iteration finds the dominant eigenvalue. Deflation\n");
-    println!("removes it and finds the next. After 64 iterations, we have\n");
-    println!("a fixed-length vector that captures graph structure.\n");
+    println!("The eigenvalues of the adjacency matrix are computed, and the\n");
+    println!("64 largest in magnitude are kept. The result is\n");
+    println!("a fixed-length vector that summarises graph shape.\n");
 
     let fp = SpectralFingerprint::from_graph_labeled(&graph, "compute").unwrap();
     println!("  Fingerprint length: {}", fp.eigenvalues.len());
@@ -88,8 +91,16 @@ fn main() {
     println!("━━━ Lesson 4: Finding Duplicates in a Codebase ━━━\n");
 
     let mut bp = BatchProcessor::new();
-    bp.register("process_data", "src/main.rs", "(fn process_data (if (return 1) (return 2)))");
-    bp.register("handle_data", "src/utils.rs", "(fn handle_data (if (return 1) (return 2)))");
+    bp.register(
+        "process_data",
+        "src/main.rs",
+        "(fn process_data (if (return 1) (return 2)))",
+    );
+    bp.register(
+        "handle_data",
+        "src/utils.rs",
+        "(fn handle_data (if (return 1) (return 2)))",
+    );
     bp.register("compute", "src/math.rs", "(fn compute (for (assign x)))");
     bp.register("validate", "src/check.rs", "(fn validate (if (return ok)))");
 
@@ -99,7 +110,10 @@ fn main() {
     println!("  Clusters: {}", result.cluster_count);
     println!("  Duplicates:");
     for d in &result.duplicates {
-        println!("    {} ↔ {} (similarity: {:.4})", d.function_a, d.function_b, d.similarity);
+        println!(
+            "    {} ↔ {} (similarity: {:.4})",
+            d.function_a, d.function_b, d.similarity
+        );
     }
     println!();
 
@@ -122,9 +136,17 @@ fn main() {
     let lsh = bp.build_lsh_index();
     let query = bp.fingerprints[0].clone();
     let matches = bp.query_approximate(&lsh, &query, 0.5);
-    println!("  Query: {} — found {} candidates", query.label.as_deref().unwrap_or("?"), matches.len());
+    println!(
+        "  Query: {} — found {} candidates",
+        query.label.as_deref().unwrap_or("?"),
+        matches.len()
+    );
     for m in &matches {
-        println!("    {} (score: {:.4})", m.label.as_deref().unwrap_or("?"), m.score);
+        println!(
+            "    {} (score: {:.4})",
+            m.label.as_deref().unwrap_or("?"),
+            m.score
+        );
     }
 
     println!("\n✅ Tutorial complete!");

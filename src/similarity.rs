@@ -128,12 +128,13 @@ impl SimilarityIndex {
             .collect()
     }
 
-    /// Find all duplicate pairs above the given threshold.
+    /// Find all pairs whose [`SpectralFingerprint::size_aware_similarity`] is at
+    /// or above the threshold.
     pub fn find_duplicates(&self, threshold: f64) -> Vec<(usize, usize, f64)> {
         let mut dupes = Vec::new();
         for i in 0..self.fingerprints.len() {
             for j in (i + 1)..self.fingerprints.len() {
-                let sim = self.fingerprints[i].cosine_similarity(&self.fingerprints[j]);
+                let sim = self.fingerprints[i].size_aware_similarity(&self.fingerprints[j]);
                 if sim >= threshold {
                     dupes.push((i, j, sim));
                 }
@@ -174,7 +175,11 @@ impl SimilarityIndex {
             }
             let candidate = &fp.eigenvalues;
             let is_dup = centroids.iter().any(|c| {
-                let dist: f64 = c.iter().zip(candidate.iter()).map(|(a, b)| (a - b).powi(2)).sum::<f64>();
+                let dist: f64 = c
+                    .iter()
+                    .zip(candidate.iter())
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f64>();
                 dist < 1e-12
             });
             if !is_dup {
@@ -186,9 +191,10 @@ impl SimilarityIndex {
             centroids.push(self.fingerprints.last().unwrap().eigenvalues.clone());
         }
 
-        let mut assignments = vec![0usize; self.fingerprints.len()];
+        // No point is assigned yet, so the first pass always moves centroids.
+        let mut assignments = vec![usize::MAX; self.fingerprints.len()];
 
-        for _ in 0..max_iters {
+        for _ in 0..max_iters.max(1) {
             // Assign each fingerprint to nearest centroid.
             let mut changed = false;
             for (i, fp) in self.fingerprints.iter().enumerate() {
@@ -208,8 +214,8 @@ impl SimilarityIndex {
             for (i, fp) in self.fingerprints.iter().enumerate() {
                 let c = assignments[i];
                 counts[c] += 1;
-                for (d, val) in fp.eigenvalues.iter().enumerate() {
-                    sums[c][d] += val;
+                for (sum, val) in sums[c].iter_mut().zip(&fp.eigenvalues) {
+                    *sum += val;
                 }
             }
             for c in 0..k {
@@ -233,7 +239,10 @@ impl SimilarityIndex {
         }
 
         // Remove empty clusters.
-        Ok(clusters.into_iter().filter(|c| !c.members.is_empty()).collect())
+        Ok(clusters
+            .into_iter()
+            .filter(|c| !c.members.is_empty())
+            .collect())
     }
 }
 
@@ -267,11 +276,11 @@ mod tests {
     use crate::fingerprint::SpectralFingerprint;
 
     fn make_fp(eigenvalues: Vec<f64>) -> SpectralFingerprint {
-        SpectralFingerprint::from_eigenvalues(eigenvalues)
+        SpectralFingerprint::from_eigenvalues(eigenvalues).unwrap()
     }
 
     fn make_labeled_fp(eigenvalues: Vec<f64>, label: &str) -> SpectralFingerprint {
-        let mut fp = SpectralFingerprint::from_eigenvalues(eigenvalues);
+        let mut fp = SpectralFingerprint::from_eigenvalues(eigenvalues).unwrap();
         fp.label = Some(label.into());
         fp
     }

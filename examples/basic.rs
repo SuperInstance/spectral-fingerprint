@@ -17,16 +17,20 @@ fn main() {
     let fp3 = SpectralFingerprint::from_graph_labeled(&g3, "baz").unwrap();
 
     println!("foo ↔ bar (same structure):");
-    println!("  Cosine: {:.4}  L2: {:.4}  Jaccard: {:.4}",
-             fp1.cosine_similarity(&fp2),
-             fp1.l2_distance(&fp2),
-             fp1.jaccard_similarity(&fp2));
+    println!(
+        "  Cosine: {:.4}  L2: {:.4}  Jaccard: {:.4}",
+        fp1.cosine_similarity(&fp2),
+        fp1.l2_distance(&fp2),
+        fp1.jaccard_similarity(&fp2)
+    );
 
     println!("\nfoo ↔ baz (different structure):");
-    println!("  Cosine: {:.4}  L2: {:.4}  Jaccard: {:.4}",
-             fp1.cosine_similarity(&fp3),
-             fp1.l2_distance(&fp3),
-             fp1.jaccard_similarity(&fp3));
+    println!(
+        "  Cosine: {:.4}  L2: {:.4}  Jaccard: {:.4}",
+        fp1.cosine_similarity(&fp3),
+        fp1.l2_distance(&fp3),
+        fp1.jaccard_similarity(&fp3)
+    );
 
     // Structural diff
     println!("\n--- Structural Diff: foo → baz ---");
@@ -41,8 +45,17 @@ fn main() {
     bp.register("baz", "c.rs", "(fn baz (for (assign x)))");
 
     let result = bp.process().unwrap();
-    println!("  {} functions, {} duplicates found:", result.total_functions, result.duplicates.len());
+    println!(
+        "  {} functions, {} duplicates found:",
+        result.total_functions,
+        result.duplicates.len()
+    );
     for d in &result.duplicates {
-        println!("    {} ↔ {} ({:.2}%)", d.function_a, d.function_b, d.similarity * 100.0);
+        println!(
+            "    {} ↔ {} ({:.2}%)",
+            d.function_a,
+            d.function_b,
+            d.similarity * 100.0
+        );
     }
 }

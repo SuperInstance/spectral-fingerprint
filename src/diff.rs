@@ -24,10 +24,7 @@ pub enum DiffEntry {
         label: Option<String>,
     },
     /// Node present in both (matched by position).
-    Unchanged {
-        index: usize,
-        node_type: String,
-    },
+    Unchanged { index: usize, node_type: String },
 }
 
 /// A structural diff result.
@@ -41,7 +38,7 @@ pub struct StructuralDiff {
     pub new_node_count: usize,
     /// Eigenvalue-based edit distance approximation.
     pub spectral_distance: f64,
-    /// Cosine similarity of the spectral fingerprints.
+    /// Size-aware similarity of the spectral fingerprints.
     pub spectral_similarity: f64,
 }
 
@@ -54,8 +51,11 @@ impl StructuralDiff {
         let new_fp = SpectralFingerprint::from_graph(new).ok();
 
         let (spectral_distance, spectral_similarity) = match (&old_fp, &new_fp) {
-            (Some(o), Some(n)) => (o.l2_distance(n), o.cosine_similarity(n)),
-            _ => (f64::INFINITY, 0.0),
+            (Some(o), Some(n)) => (o.l2_distance(n), o.size_aware_similarity(n)),
+            _ if old.node_count == 0 && new.node_count == 0 => (0.0, 1.0),
+            _ if old.node_count == 0 || new.node_count == 0 => (f64::INFINITY, 0.0),
+            // A graph that cannot be fingerprinted: not known.
+            _ => (f64::NAN, f64::NAN),
         };
 
         Self {
@@ -119,7 +119,10 @@ impl StructuralDiff {
             "  Spectral similarity: {:.6}",
             self.spectral_similarity
         ));
-        lines.push(format!("  Edit distance (approx): {:.2}", self.edit_distance()));
+        lines.push(format!(
+            "  Edit distance (approx): {:.2}",
+            self.edit_distance()
+        ));
         lines.push(String::new());
 
         for entry in &self.entries {
